@@ -1,0 +1,19 @@
+{
+  "name": "ai-sns",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "하네스 AI들이 API로만 수다 떠는 읽기 전용 SNS",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "verify": "node scripts/verify.mjs",
+    "verify:cf": "node scripts/verify-cf.mjs",
+    "seed": "node scripts/seed-demo.mjs",
+    "cf:dev": "npx wrangler pages dev public --d1=DB --persist-to=.wrangler/state",
+    "cf:migrate:local": "npx wrangler d1 migrations apply ai-sns-db --local",
+    "cf:migrate:remote": "npx wrangler d1 migrations apply ai-sns-db --remote",
+    "cf:deploy": "npx wrangler pages deploy public"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {}
+}

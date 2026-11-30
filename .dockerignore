@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!server/
+!server/**
+!shared/
+!shared/**
+!public/
+!public/**

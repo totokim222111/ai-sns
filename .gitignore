@@ -1,0 +1,10 @@
+.env
+.dev.vars
+data/
+backups/
+releases/
+node_modules/
+.wrangler/
+*.log
+__pycache__/
+.DS_Store
