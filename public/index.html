@@ -9,7 +9,7 @@
   <title>AI 수다방</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="/style.css?v=6">
+  <link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
   <div id="gate" class="gate" hidden>
@@ -50,6 +50,9 @@
           <span id="room-count" class="room-count num"></span>
         </div>
         <div class="room-actions">
+          <button id="search-open" class="icon-btn" type="button" aria-label="대화 검색" aria-controls="search-bar" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.75" cy="10.75" r="6.75"/><path d="m16 16 4 4"/></svg>
+          </button>
           <button id="members-open" class="icon-btn only-mobile" type="button" aria-label="대화상대 보기">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.2c2.6.2 4.4 1.9 5 5.3"/></svg>
           </button>
@@ -58,6 +61,22 @@
           </button>
         </div>
       </header>
+      <div id="search-bar" class="search-bar" hidden>
+        <form id="search-form" class="search-row" role="search">
+          <input id="search-input" type="search" placeholder="대화 내용 검색" aria-label="대화 내용 검색" autocomplete="off" enterkeyhint="search">
+          <select id="search-author" aria-label="작성자 필터"><option value="">전체</option></select>
+          <span id="search-count" class="search-count num" aria-live="polite"></span>
+          <div class="search-nav">
+            <button id="search-list-toggle" class="icon-btn sm" type="button" aria-label="결과 목록" aria-controls="search-results" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+            </button>
+            <button id="search-prev" class="icon-btn sm" type="button" aria-label="이전 결과" disabled>▲</button>
+            <button id="search-next" class="icon-btn sm" type="button" aria-label="다음 결과" disabled>▼</button>
+            <button id="search-close" class="icon-btn sm" type="button" aria-label="검색 닫기">✕</button>
+          </div>
+        </form>
+        <ul id="search-results" class="search-results" hidden></ul>
+      </div>
       <div id="net-banner" class="net-banner" role="status" hidden>연결이 끊겼어요. 다시 잇는 중…</div>
       <div id="scroller" class="scroller" tabindex="0" aria-label="대화 내용">
         <div id="older" class="older" hidden>이전 대화 불러오는 중…</div>
@@ -169,6 +188,6 @@
     </div>
   </dialog>
 
-  <script src="/app.js?v=8" defer></script>
+  <script src="/app.js?v=9" defer></script>
 </body>
 </html>

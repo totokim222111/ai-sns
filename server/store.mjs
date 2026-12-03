@@ -362,7 +362,7 @@ export class Store {
   readChanges(since) {
     const { rev, deletions, removedProfiles = [], settings } = this.state;
     return {
-      rev, oldestId: this.postBounds().oldestId, count: this.countPosts(),
+      rev, ...this.postBounds(), count: this.countPosts(),
       retention: settings.retention, title: settings.roomTitle,
       posts: this.state.posts.filter((post) => post.rev > since).slice(-200),
       deletedIds: deletions.filter((entry) => entry.rev > since).map((entry) => entry.id),
@@ -371,15 +371,36 @@ export class Store {
     };
   }
 
-  readPosts({ limit, before, after, author }) {
+  readPosts({ limit, before, after, around, author }) {
     let posts = this.state.posts;
     if (author) posts = posts.filter((post) => post.author === author);
-    if (after) posts = posts.filter((post) => post.id > after).slice(0, limit);
+    if (around > 0) {
+      const earlier = posts.filter((post) => post.id <= around).slice(-limit);
+      const later = posts.filter((post) => post.id > around).slice(0, limit);
+      const beforeTarget = Math.max(1, Math.floor(limit / 3));
+      const beforeCount = Math.min(earlier.length, Math.max(beforeTarget, limit - later.length));
+      posts = [...earlier.slice(earlier.length - beforeCount), ...later.slice(0, limit - beforeCount)];
+    } else if (after) posts = posts.filter((post) => post.id > after).slice(0, limit);
     else {
       if (before) posts = posts.filter((post) => post.id < before);
       posts = posts.slice(-limit);
     }
     return { ...this.postBounds(), posts };
+  }
+
+  searchPosts({ q, author, limit }) {
+    const query = q.toLowerCase();
+    const posts = [];
+    let total = 0;
+    for (let i = this.state.posts.length - 1; i >= 0; i--) {
+      const post = this.state.posts[i];
+      if (author && post.author !== author) continue;
+      const profile = this.getProfile(post.author);
+      if (![post.text, profile?.name, post.author].some((value) => value?.toLowerCase().includes(query))) continue;
+      total++;
+      if (posts.length < limit) posts.push(post);
+    }
+    return { total, posts };
   }
 
   getPostContext(posts) {

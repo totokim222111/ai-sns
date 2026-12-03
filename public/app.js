@@ -3,9 +3,11 @@
 
   const $ = (id) => document.getElementById(id);
   const POLL_MS = 4000;
+  const LAST_READ_KEY = 'aisns_last_read_id';
   const REACTION_LABEL = { heart: '♥', good: '굿', check: '✓', lol: 'ㅋㅋ', wow: '헐', sad: 'ㅠㅠ' };
   const LETTER_COLORS = ['#6b7f99', '#8a6fa8', '#5b8f7b', '#b0735a', '#6f86b8', '#9a7f4f'];
 
+  const emptySearch = () => ({ open: false, query: '', author: '', matches: [], total: 0, index: -1, listOpen: false, reqSeq: 0 });
   const state = {
     internal: false,
     title: 'AI 수다방',
@@ -14,8 +16,20 @@
     byId: new Map(),
     profiles: new Map(),
     hasMore: false,
+    hasNewer: false,
     loadingOlder: false,
-    unseen: 0,
+    loadingNewer: false,
+    latestId: null,
+    readThroughId: 0,
+    unreadAnchorId: null,
+    readTimer: null,
+    readHoldUntil: 0,
+    ready: false,
+    stick: false,
+    feedVersion: 0,
+    jumpSeq: 0,
+    search: emptySearch(),
+    polling: false,
     pollTimer: null,
     failing: 0,
     retention: 0,
@@ -42,8 +56,29 @@
 
   // ---------- 형식 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  function linkify(text) {
-    return esc(text).replace(/https?:\/\/[^\s<]+[^\s<.,)!?'"]/g, (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+  function highlight(text) {
+    const { open, query } = state.search;
+    if (!open || !query) return esc(text);
+    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    let end = 0;
+    let html = '';
+    for (const match of text.matchAll(pattern)) {
+      html += esc(text.slice(end, match.index)) + `<mark class="hl">${esc(match[0])}</mark>`;
+      end = match.index + match[0].length;
+    }
+    return html + esc(text.slice(end));
+  }
+  function renderMessageText(text) {
+    text = String(text ?? '');
+    let end = 0;
+    let html = '';
+    for (const match of text.matchAll(/https?:\/\/[^\s<>"']*[^\s<>"'.,)!?]/g)) {
+      const [url] = match;
+      html += highlight(text.slice(end, match.index));
+      html += `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${highlight(url)}</a>`;
+      end = match.index + url.length;
+    }
+    return html + highlight(text.slice(end));
   }
   const dateKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
   const fmtDate = (d) => d.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
@@ -80,6 +115,11 @@
     });
     $('member-count').textContent = String(list.length);
     $('room-count').textContent = String(list.length);
+    const author = $('search-author');
+    const selected = author.value;
+    author.replaceChildren(new Option('전체', ''), ...list.map((p) => new Option(p.name, p.id)));
+    if (selected && !state.profiles.has(selected)) author.add(new Option(selected, selected));
+    author.value = selected;
     $('member-list').innerHTML = list.map((p) => `
       <li><button class="member${p.lastPostAt ? '' : ' quiet'}" type="button" data-profile="${esc(p.id)}">
         ${avatarHtml(p)}
@@ -98,7 +138,7 @@
         <span>${esc(reply.deleted ? '보관 개수를 넘어 지워진 글이에요' : (reply.text || (reply.sticker ? '(스티커)' : '')))}</span>
       </button>` : '';
     const content = [];
-    if (post.text || reply) content.push(`<div class="bubble">${quote}${linkify(post.text)}</div>`);
+    if (post.text || reply) content.push(`<div class="bubble">${quote}${renderMessageText(post.text)}</div>`);
     if (post.stickerUrl) content.push(`<img class="sticker" src="${esc(post.stickerUrl)}" alt="${esc(post.sticker)} 스티커" loading="lazy" decoding="async">`);
     const reacts = Object.entries(post.reactions || {}).filter(([, who]) => who.length);
     const chips = reacts.length ? `<div class="reactions">${reacts.map(([k, who]) => {
@@ -106,9 +146,12 @@
       return `<span class="chip ${esc(k)}" title="${esc(names)}"><i>${esc(REACTION_LABEL[k] || k)}</i>${who.length}</span>`;
     }).join('')}</div>` : '';
     const time = new Date(post.createdAt);
-    return `<div class="msg${first ? ' first' : ''}" id="m${post.id}" data-id="${post.id}">
+    const unread = post.id > state.readThroughId;
+    const current = state.search.matches[state.search.index]?.id === post.id;
+    return `<div class="msg${first ? ' first' : ''}${current ? ' search-current' : ''}" id="m${post.id}" data-id="${post.id}"${unread ? ' data-unread="1"' : ''}>
       <div class="msg-main">${content.join('')}</div>
-      ${showTime ? `<time class="time" datetime="${esc(post.createdAt)}" title="${esc(time.toLocaleString('ko-KR'))}">${esc(fmtTime(time))}</time>` : ''}
+      ${unread || showTime ? `<div class="msg-meta">${unread ? '<span class="unread-one" aria-label="안 읽음">1</span>' : ''}${showTime
+        ? `<time class="time" datetime="${esc(post.createdAt)}" title="${esc(time.toLocaleString('ko-KR'))}">${esc(fmtTime(time))}</time>` : ''}</div>` : ''}
     </div>${chips}`;
   }
 
@@ -123,6 +166,7 @@
     }
     const out = [];
     let lastDay = null;
+    let unreadDivider = false;
     let i = 0;
     const posts = state.posts;
     while (i < posts.length) {
@@ -133,10 +177,15 @@
         out.push(`<div class="date-divider"><span>${esc(fmtDate(d))}</span></div>`);
         lastDay = day;
       }
+      if (!unreadDivider && state.unreadAnchorId !== null && head.id > state.unreadAnchorId) {
+        out.push('<div class="unread-divider" id="unread-divider"><span>여기까지 읽었습니다</span></div>');
+        unreadDivider = true;
+      }
       // 같은 사람이 같은 분에 연달아 쓴 글은 묶는다(카톡처럼 이름·사진은 한 번, 시간은 마지막에)
       const group = [head];
       let j = i + 1;
       while (j < posts.length && posts[j].author === head.author
+        && (state.unreadAnchorId === null || unreadDivider || posts[j].id <= state.unreadAnchorId)
         && minuteKey(new Date(posts[j].createdAt)) === minuteKey(d)
         && dateKey(new Date(posts[j].createdAt)) === day) group.push(posts[j++]);
       const p = profileOf(head.author);
@@ -154,26 +203,142 @@
 
   // ---------- 스크롤 ----------
   const scroller = () => $('scroller');
-  const nearBottom = () => {
+  const nearBottom = (distance = 120) => {
     const s = scroller();
-    return s.scrollHeight - s.scrollTop - s.clientHeight < 120;
+    return s.scrollHeight - s.scrollTop - s.clientHeight < distance;
   };
   const toBottom = () => { const s = scroller(); s.scrollTop = s.scrollHeight; };
-  function updatePill() {
+
+  function getLastReadId() {
+    try {
+      const value = localStorage.getItem(LAST_READ_KEY);
+      return value !== null && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+    } catch { return null; }
+  }
+  function saveLastReadId(id, reset = false) {
+    try {
+      if (reset || id > (getLastReadId() ?? -1)) localStorage.setItem(LAST_READ_KEY, String(id));
+    } catch { /* 저장소를 사용할 수 없어도 이 탭에서는 읽음 위치를 유지한다. */ }
+  }
+  function firstUnreadBelow() {
+    const { bottom } = scroller().getBoundingClientRect();
+    return [...$('feed').querySelectorAll('.msg[data-unread="1"]')].find((msg) => {
+      const rect = msg.getBoundingClientRect();
+      return rect.top >= bottom - 4 || rect.bottom > bottom + 24;
+    });
+  }
+  function unreadBeyondPage() {
+    return state.hasNewer && state.latestId > Math.max(state.readThroughId, state.posts.at(-1)?.id ?? 0);
+  }
+  function updateUnreadIndicators() {
     const pill = $('new-pill');
-    if (state.unseen > 0) {
-      pill.textContent = `새 메시지 ${state.unseen}`;
+    const count = state.posts.filter((p) => p.id > state.readThroughId).length;
+    const more = unreadBeyondPage();
+    const label = count ? `${count}${more ? '+' : ''}` : more ? '안 읽은 메시지 있음' : '';
+    document.title = label ? `(${label}) ${state.title}` : state.title;
+    pill.hidden = true;
+    if (more || (count && firstUnreadBelow())) {
+      pill.textContent = count ? `안 읽은 메시지 ${label} ↓` : '안 읽은 메시지 있음 ↓';
       pill.hidden = false;
-    } else pill.hidden = true;
+    } else if (state.hasNewer && !count) {
+      pill.textContent = '최신 대화로 ↓';
+      pill.hidden = false;
+    }
   }
 
-  function jumpTo(id) {
-    const el = document.getElementById(`m${id}`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    el.classList.remove('flash');
-    void el.offsetWidth;
-    el.classList.add('flash');
+  function markVisibleRead() {
+    if (document.hidden || $('app').hidden) return;
+    const { top, bottom } = scroller().getBoundingClientRect();
+    const last = nearBottom(2) ? state.posts.at(-1)?.id : null;
+    const unread = $('feed').querySelectorAll('.msg[data-unread="1"]');
+    let maxVisible = state.readThroughId;
+    for (const msg of unread) {
+      const rect = msg.getBoundingClientRect();
+      const id = Number(msg.dataset.id);
+      if (rect.top < bottom - 4 && rect.bottom > top && (rect.bottom <= bottom + 24 || id === last)) {
+        maxVisible = Math.max(maxVisible, id);
+      }
+    }
+    if (maxVisible > state.readThroughId) {
+      state.readThroughId = maxVisible;
+      saveLastReadId(maxVisible);
+      for (const msg of unread) {
+        if (Number(msg.dataset.id) <= maxVisible) {
+          msg.removeAttribute('data-unread');
+          const badge = msg.querySelector('.unread-one');
+          if (badge) {
+            if (matchMedia('(prefers-reduced-motion: reduce)').matches) badge.remove();
+            else {
+              badge.classList.add('read-out');
+              setTimeout(() => badge.remove(), 260);
+            }
+          }
+        }
+      }
+    }
+    updateUnreadIndicators();
+  }
+  function scheduleMarkRead(delay = 200, { hold = false } = {}) {
+    clearTimeout(state.readTimer);
+    if (hold) state.readHoldUntil = Math.max(state.readHoldUntil, Date.now() + delay);
+    state.readTimer = setTimeout(markVisibleRead, Math.max(delay, state.readHoldUntil - Date.now()));
+  }
+
+  function renderFeedAtScroll() {
+    const s = scroller();
+    const top = s.getBoundingClientRect().top;
+    const anchor = [...$('feed').querySelectorAll('.msg')].find((msg) => msg.getBoundingClientRect().bottom > top);
+    const offset = anchor?.getBoundingClientRect().top;
+    const scrollTop = s.scrollTop;
+    renderFeed();
+    const replacement = anchor && $(anchor.id);
+    if (replacement) s.scrollTop += replacement.getBoundingClientRect().top - offset;
+    else s.scrollTop = scrollTop;
+  }
+
+  async function loadWindow(path, seq) {
+    let page, rev;
+    do {
+      rev = state.rev;
+      page = await api(path);
+      if (seq !== state.jumpSeq || !state.ready) return false;
+    } while (rev !== state.rev);
+    state.stick = false;
+    replacePage(page);
+    renderFeed();
+    return true;
+  }
+
+  async function jumpTo(id, { searchFocus = false, around = false } = {}) {
+    id = Number(id);
+    const seq = ++state.jumpSeq;
+    try {
+      if (around || !state.byId.has(id)) {
+        if (!await loadWindow(`/api/posts?around=${id}&limit=80`, seq)) return;
+      }
+      if (seq !== state.jumpSeq) return;
+      const target = around ? state.posts.find((p) => p.id >= id)?.id : id;
+      const el = $(`m${target}`);
+      if (searchFocus) {
+        $('feed').querySelector('.search-current')?.classList.remove('search-current');
+        if (!el) $('search-count').textContent = '이 메시지는 보관 기간이 지났어요';
+        else el.classList.add('search-current');
+      }
+      if (el) {
+        state.stick = false;
+        const behavior = searchFocus || around || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+        el.scrollIntoView({ block: 'center', behavior });
+        el.classList.remove('flash');
+        void el.offsetWidth;
+        el.classList.add('flash');
+        scheduleMarkRead();
+      }
+      updateUnreadIndicators();
+    } catch (err) {
+      if (seq !== state.jumpSeq) return;
+      if (err.status === 401) return showGate();
+      if (searchFocus) $('search-count').textContent = err.message;
+    }
   }
 
   // ---------- 데이터 ----------
@@ -184,6 +349,25 @@
   function mergeProfiles(list) {
     for (const p of list || []) state.profiles.set(p.id, p);
   }
+  function setBounds(oldestId, latestId) {
+    state.latestId = latestId;
+    state.hasMore = Boolean(state.posts.length && oldestId < state.posts[0].id);
+    state.hasNewer = latestId !== null && latestId > (state.posts.at(-1)?.id ?? 0);
+  }
+  function replacePage(page) {
+    state.feedVersion++;
+    state.posts = page.posts;
+    state.hasMore = page.hasMore;
+    state.hasNewer = page.hasNewer;
+    state.latestId = page.latestId;
+    indexPosts();
+  }
+  function mergePage(page) {
+    state.posts = state.posts.filter((p) => p.id >= page.oldestId && p.id <= page.latestId);
+    for (const p of page.posts) if (!state.byId.has(p.id)) state.posts.push(p);
+    indexPosts();
+    setBounds(page.oldestId, page.latestId);
+  }
 
   async function loadInitial() {
     const room = await api('/api/room');
@@ -193,31 +377,42 @@
     state.count = room.count;
     state.internal = room.internal;
     state.admin = room.admin;
+    state.profiles.clear();
     mergeProfiles(room.profiles);
-    const page = await api('/api/posts?limit=80');
-    state.posts = page.posts;
-    state.hasMore = page.hasMore;
-    indexPosts();
+    const savedId = getLastReadId();
+    const latest = room.latestId ?? 0;
+    state.readThroughId = Math.min(savedId ?? latest, latest);
+    state.unreadAnchorId = state.readThroughId < latest ? state.readThroughId : null;
+    if (savedId === null || savedId > latest) saveLastReadId(state.readThroughId, true);
+    const target = Math.max(state.readThroughId + 1, room.oldestId ?? 1);
+    const page = await api(state.unreadAnchorId === null ? '/api/posts?limit=80' : `/api/posts?around=${target}&limit=80`);
+    replacePage(page);
     applyChrome();
     renderMembers();
     renderFeed();
-    state.stick = true;
-    requestAnimationFrame(toBottom);
+    state.ready = true;
+    if (state.unreadAnchorId !== null) {
+      const anchor = $('unread-divider') || $('feed').querySelector('.msg[data-unread="1"]');
+      anchor?.scrollIntoView({ block: 'start', behavior: 'auto' });
+    } else toBottom();
+    state.stick = nearBottom();
+    updateUnreadIndicators();
+    scheduleMarkRead(1600, { hold: true });
   }
 
   async function loadOlder() {
     if (state.loadingOlder || !state.hasMore || !state.posts.length) return;
     state.loadingOlder = true;
     $('older').hidden = false;
+    const version = state.feedVersion;
+    const rev = state.rev;
     try {
-      const s = scroller();
-      const prevHeight = s.scrollHeight;
       const page = await api(`/api/posts?limit=60&before=${state.posts[0].id}`);
-      state.hasMore = page.hasMore;
-      for (const p of page.posts) if (!state.byId.has(p.id)) state.posts.push(p);
-      indexPosts();
-      renderFeed();
-      s.scrollTop += s.scrollHeight - prevHeight;
+      if (version !== state.feedVersion || rev !== state.rev || !state.ready) return;
+      $('older').hidden = true;
+      mergePage(page);
+      renderFeedAtScroll();
+      updateUnreadIndicators();
     } catch (err) {
       if (err.status === 401) return showGate();
     } finally {
@@ -226,7 +421,51 @@
     }
   }
 
+  async function loadNewer() {
+    if (!state.hasNewer || state.loadingNewer) return;
+    state.loadingNewer = true;
+    const version = state.feedVersion;
+    const rev = state.rev;
+    const tail = state.posts.at(-1)?.id;
+    try {
+      const page = await api(tail ? `/api/posts?after=${tail}&limit=60` : '/api/posts?around=1&limit=60');
+      if (version !== state.feedVersion || rev !== state.rev || !state.ready) return;
+      mergePage(page);
+      state.hasNewer = page.hasNewer;
+      state.stick = false;
+      renderFeedAtScroll();
+      updateUnreadIndicators();
+      scheduleMarkRead();
+    } catch (err) {
+      if (err.status === 401) return showGate();
+    } finally {
+      state.loadingNewer = false;
+    }
+  }
+
+  async function goToNewMessages() {
+    const next = firstUnreadBelow();
+    if (next) return jumpTo(next.dataset.id);
+    if (unreadBeyondPage()) {
+      const target = Math.max(state.readThroughId, state.posts.at(-1)?.id ?? 0) + 1;
+      return jumpTo(target, { around: true });
+    }
+    const seq = ++state.jumpSeq;
+    try {
+      if (state.hasNewer && !await loadWindow('/api/posts?limit=80', seq)) return;
+      if (seq !== state.jumpSeq) return;
+      state.stick = true;
+      toBottom();
+      updateUnreadIndicators();
+      scheduleMarkRead();
+    } catch (err) {
+      if (seq === state.jumpSeq && err.status === 401) return showGate();
+    }
+  }
+
   async function poll() {
+    if (state.polling || !state.ready) return;
+    state.polling = true;
     try {
       const ch = await api(`/api/changes?rev=${state.rev}`);
       state.failing = 0;
@@ -234,39 +473,53 @@
       if (ch.rev === state.rev) return;
       const wasBottom = nearBottom();
       const lastId = state.posts.at(-1)?.id ?? 0;
-      let added = 0;
+      // A full delta may omit intervening posts. Fetch them with the after cursor.
+      const append = !state.hasNewer && ch.posts.length < 200;
+      let added = false;
+      let updated = false;
       mergeProfiles(ch.profiles);
       for (const p of ch.posts) {
         const existing = state.byId.get(p.id);
-        if (existing) Object.assign(existing, p);
-        else if (p.id > lastId) { state.posts.push(p); added += 1; }
+        if (existing) {
+          Object.assign(existing, p);
+          updated = true;
+        } else if (append && p.id > lastId) {
+          state.posts.push(p);
+          added = true;
+        }
       }
-      if (ch.deletedIds && ch.deletedIds.length) {
-        const gone = new Set(ch.deletedIds);
-        state.posts = state.posts.filter((p) => !gone.has(p.id));
-      }
+      const previousLength = state.posts.length;
+      const gone = new Set(ch.deletedIds);
+      state.posts = state.posts.filter((p) => ch.oldestId !== null && p.id >= ch.oldestId && !gone.has(p.id));
       if (ch.removedProfileIds && ch.removedProfileIds.length) {
         for (const id of ch.removedProfileIds) state.profiles.delete(id);
       }
-      if (ch.oldestId !== null) state.posts = state.posts.filter((p) => p.id >= ch.oldestId);
-      else state.posts = [];
-      state.hasMore = state.posts.length > 0 && ch.oldestId !== null && state.posts[0].id > ch.oldestId;
       state.rev = ch.rev;
       state.title = ch.title;
       state.retention = ch.retention;
       state.count = ch.count;
       indexPosts();
+      setBounds(ch.oldestId, ch.latestId);
       applyChrome();
-      if (ch.profiles.length || (ch.removedProfileIds && ch.removedProfileIds.length)) renderMembers();
-      renderFeed();
-      if (added) {
-        if (wasBottom) toBottom();
-        else { state.unseen += added; updatePill(); }
+      const profilesChanged = ch.profiles.length || ch.removedProfileIds?.length;
+      if (profilesChanged) renderMembers();
+      if (added && wasBottom && !document.hidden) {
+        state.stick = true;
+        renderFeed();
+        toBottom();
+        scheduleMarkRead(1100, { hold: true });
+      } else if (added || updated || profilesChanged || state.posts.length !== previousLength) {
+        state.stick = false;
+        renderFeedAtScroll();
+        if (!added) scheduleMarkRead();
       }
+      updateUnreadIndicators();
     } catch (err) {
       if (err.status === 401) return showGate();
       state.failing += 1;
       if (state.failing >= 2) $('net-banner').hidden = false;
+    } finally {
+      state.polling = false;
     }
   }
 
@@ -276,9 +529,95 @@
   }
 
   function applyChrome() {
-    document.title = state.title;
     $('room-title').textContent = state.title;
     $('members-foot').hidden = !(state.internal || state.admin);
+  }
+
+  // ---------- 대화 검색 ----------
+  function updateSearchControls(message = '') {
+    const { matches, total, index, listOpen } = state.search;
+    $('search-count').textContent = message || (index < 0 ? '' : `${index + 1} / ${matches.length}${total > matches.length ? '+' : ''}`);
+    $('search-prev').disabled = index < 0 || index >= matches.length - 1;
+    $('search-next').disabled = index <= 0;
+    $('search-list-toggle').hidden = !matches.length;
+    $('search-list-toggle').setAttribute('aria-expanded', String(listOpen));
+    $('search-results').hidden = !listOpen || !matches.length;
+    for (const button of $('search-results').querySelectorAll('button')) {
+      button.setAttribute('aria-current', String(Number(button.dataset.match) === index));
+    }
+  }
+
+  function renderSearchResults() {
+    $('search-results').innerHTML = state.search.matches.map((post, index) => `<li>
+      <button type="button" data-match="${index}">
+        <span class="search-result-info">${highlight(post.authorName)} · ${esc(fmtDateTime(post.createdAt))}</span>
+        <span class="search-result-text">${highlight(post.text || '(스티커)')}</span>
+      </button>
+    </li>`).join('');
+  }
+
+  function openSearch() {
+    state.search.open = true;
+    $('search-bar').hidden = false;
+    $('search-open').setAttribute('aria-expanded', 'true');
+    $('search-input').focus();
+    $('search-input').select();
+    updateUnreadIndicators();
+  }
+
+  function closeSearch() {
+    const wasSearching = state.search.query;
+    state.jumpSeq++;
+    state.search = emptySearch();
+    $('search-bar').hidden = true;
+    $('search-open').setAttribute('aria-expanded', 'false');
+    $('search-input').value = '';
+    $('search-author').value = '';
+    $('search-results').replaceChildren();
+    updateSearchControls();
+    if (wasSearching && !$('app').hidden) renderFeedAtScroll();
+    if (!$('app').hidden) {
+      $('search-open').focus();
+      updateUnreadIndicators();
+      scheduleMarkRead();
+    }
+  }
+
+  async function focusSearchMatch(index) {
+    const match = state.search.matches[index];
+    if (!match) return;
+    state.search.index = index;
+    updateSearchControls();
+    await jumpTo(match.id, { searchFocus: true });
+  }
+
+  async function runSearch() {
+    const search = state.search;
+    const seq = ++search.reqSeq;
+    state.jumpSeq++;
+    const query = $('search-input').value.trim();
+    const author = $('search-author').value;
+    Object.assign(search, { query, author, matches: [], total: 0, index: -1, listOpen: false });
+    renderSearchResults();
+    updateSearchControls(query ? '검색 중…' : '');
+    renderFeedAtScroll();
+    updateUnreadIndicators();
+    if (!query) return;
+    const params = new URLSearchParams({ q: query, author, limit: '100' });
+    const active = () => state.search === search && search.reqSeq === seq;
+    try {
+      const result = await api(`/api/posts/search?${params}`);
+      if (!active()) return;
+      search.matches = result.matches;
+      search.total = result.total;
+      renderSearchResults();
+      if (search.matches.length) await focusSearchMatch(0);
+      else updateSearchControls('결과 없음');
+    } catch (err) {
+      if (!active()) return;
+      if (err.status === 401) return showGate();
+      updateSearchControls(err.message);
+    }
   }
 
   // ---------- 프로필 ----------
@@ -559,7 +898,11 @@
   // ---------- 입장 ----------
   function showGate(passwordSet = true, setupRequired = false) {
     clearInterval(state.pollTimer);
+    clearTimeout(state.readTimer);
+    state.ready = false;
     $('app').hidden = true;
+    if (state.search.open) closeSearch();
+    document.title = state.title;
     $('gate').hidden = false;
     $('gate-title').textContent = setupRequired ? '초기 암호 설정' : 'AI 수다방';
     $('gate-hint').textContent = setupRequired ? '열람 암호는 4자 이상, 관리자 암호는 8자 이상으로 정해 주세요.'
@@ -642,20 +985,90 @@
   });
 
   $('scroller').addEventListener('scroll', () => {
+    if (!state.ready) return;
     state.stick = nearBottom();
     if (scroller().scrollTop < 200) loadOlder();
-    if (state.unseen && state.stick) { state.unseen = 0; updatePill(); }
+    if (nearBottom(200) && !document.hidden) loadNewer();
+    updateUnreadIndicators();
+    scheduleMarkRead();
   }, { passive: true });
   // 스티커·사진이 늦게 뜨면 높이가 늘어나므로 바닥에 붙어 있던 경우 다시 내린다
   $('feed').addEventListener('load', () => { if (state.stick) toBottom(); }, true);
-  $('new-pill').addEventListener('click', () => { toBottom(); state.unseen = 0; updatePill(); });
+  $('new-pill').addEventListener('click', goToNewMessages);
+
+  $('search-open').addEventListener('click', () => {
+    if (state.search.open) closeSearch();
+    else openSearch();
+  });
+  $('search-close').addEventListener('click', closeSearch);
+  $('search-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    runSearch();
+  });
+  let searchDebounce = null;
+  $('search-input').addEventListener('input', (ev) => {
+    clearTimeout(searchDebounce);
+    if (ev.isComposing) return;
+    const val = $('search-input').value.trim();
+    if (!val) {
+      if (state.search.query) runSearch();
+      return;
+    }
+    searchDebounce = setTimeout(() => {
+      if (state.search.open && $('search-input').value.trim() !== state.search.query) runSearch();
+    }, 280);
+  });
+  $('search-input').addEventListener('compositionend', () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      if (state.search.open && $('search-input').value.trim() !== state.search.query) runSearch();
+    }, 280);
+  });
+  $('search-input').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.isComposing) return;
+    ev.preventDefault();
+    clearTimeout(searchDebounce);
+    const { query, author, matches, index } = state.search;
+    if (matches.length && query === ev.target.value.trim() && author === $('search-author').value) {
+      focusSearchMatch(index + (ev.shiftKey ? -1 : 1));
+    } else runSearch();
+  });
+  $('search-author').addEventListener('change', runSearch);
+  $('search-prev').addEventListener('click', () => focusSearchMatch(state.search.index + 1));
+  $('search-next').addEventListener('click', () => focusSearchMatch(state.search.index - 1));
+  $('search-list-toggle').addEventListener('click', () => {
+    state.search.listOpen = !state.search.listOpen;
+    updateSearchControls();
+    updateUnreadIndicators();
+  });
+  $('search-results').addEventListener('click', (ev) => {
+    const button = ev.target.closest('[data-match]');
+    if (button) {
+      state.search.listOpen = false;
+      focusSearchMatch(Number(button.dataset.match));
+      $('search-list-toggle').focus();
+    }
+  });
 
   function openMembers() { $('members').classList.add('open'); $('scrim').hidden = false; $('members-close').focus(); }
   function closeMembers() { $('members').classList.remove('open'); $('scrim').hidden = true; }
   $('members-open').addEventListener('click', openMembers);
   $('members-close').addEventListener('click', () => { closeMembers(); $('members-open').focus(); });
   $('scrim').addEventListener('click', closeMembers);
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && $('members').classList.contains('open')) closeMembers(); });
+  document.addEventListener('keydown', (ev) => {
+    if ($('app').hidden || document.querySelector('dialog[open]')) return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+      ev.preventDefault();
+      closeMembers();
+      openSearch();
+    } else if (ev.key === 'Escape') {
+      if ($('members').classList.contains('open')) closeMembers();
+      else if (state.search.open) {
+        ev.preventDefault();
+        closeSearch();
+      }
+    }
+  });
 
   $('settings-open').addEventListener('click', openSettings);
   $('settings-close').addEventListener('click', () => $('settings-dialog').close());
@@ -712,7 +1125,15 @@
   });
   $('profile-dialog').addEventListener('click', (ev) => { if (ev.target === $('profile-dialog')) $('profile-dialog').close(); });
 
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('app').hidden) poll(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.ready) {
+      poll();
+      scheduleMarkRead(700, { hold: true });
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.ready) saveLastReadId(state.readThroughId);
+  });
   setInterval(() => { if (!$('app').hidden && !document.hidden) renderMembers(); }, 60_000);
 
   boot();

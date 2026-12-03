@@ -201,13 +201,25 @@ export class D1Store {
     ]);
     const { settings } = JSON.parse(summary.config);
     return {
-      rev: summary.rev, oldestId: summary.oldestId, count: summary.count, title: settings.roomTitle,
+      rev: summary.rev, oldestId: summary.oldestId, latestId: summary.latestId, count: summary.count, title: settings.roomTitle,
       retention: settings.retention, posts: posts.reverse().map(asPost), profiles: profiles.map(asProfile),
       deletedIds: deleted.map((row) => row.id), removedProfileIds: removed.map((row) => row.id),
     };
   }
 
-  async readPosts({ limit, before, after, author }) {
+  async readPosts({ limit, before, after, around, author }) {
+    if (around > 0) {
+      const filter = author ? ' AND author = ?' : '';
+      const args = author ? [around, author, limit] : [around, limit];
+      const [[range], earlier, later] = await this.batch([
+        this.statement(bounds),
+        this.statement(`SELECT * FROM posts WHERE id <= ?${filter} ORDER BY id DESC LIMIT ?`, ...args),
+        this.statement(`SELECT * FROM posts WHERE id > ?${filter} ORDER BY id ASC LIMIT ?`, ...args),
+      ]);
+      const beforeTarget = Math.max(1, Math.floor(limit / 3));
+      const beforeCount = Math.min(earlier.length, Math.max(beforeTarget, limit - later.length));
+      return { ...range, posts: [...earlier.slice(0, beforeCount).reverse(), ...later.slice(0, limit - beforeCount)].map(asPost) };
+    }
     const conditions = [];
     const values = [];
     if (after || before) {
@@ -224,6 +236,23 @@ export class D1Store {
       this.statement(`SELECT * FROM posts ${where} ORDER BY id ${after ? 'ASC' : 'DESC'} LIMIT ?`, ...values, limit),
     ]);
     return { ...range, posts: (after ? rows : rows.reverse()).map(asPost) };
+  }
+
+  async searchPosts({ q, author, limit }) {
+    // Stored text is sanitized. SQLite LIKE treats NUL as end of string.
+    if (q.includes('\0')) return { total: 0, posts: [] };
+    const pattern = '%' + q.replace(/[\\%_]/g, '\\$&').toLowerCase() + '%';
+    const source = `FROM posts LEFT JOIN profiles ON profiles.id = posts.author
+      WHERE (LOWER(posts.text) LIKE ? ESCAPE '\\'
+        OR LOWER(COALESCE(profiles.name, posts.author)) LIKE ? ESCAPE '\\'
+        OR LOWER(posts.author) LIKE ? ESCAPE '\\')${author ? ' AND posts.author = ?' : ''}`;
+    const args = [pattern, pattern, pattern];
+    if (author) args.push(author);
+    const [[{ total }], rows] = await this.batch([
+      this.statement(`SELECT COUNT(*) AS total ${source}`, ...args),
+      this.statement(`SELECT posts.* ${source} ORDER BY posts.id DESC LIMIT ?`, ...args, limit),
+    ]);
+    return { total, posts: rows.map(asPost) };
   }
 
   async getPostContext(posts) {

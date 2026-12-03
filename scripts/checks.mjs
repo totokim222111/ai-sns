@@ -60,7 +60,7 @@ const cookieToken = (cookies, name) => {
 };
 
 export async function verifyPublic(call, { secure = false, largeMedia = false } = {}) {
-  assert.deepEqual((await call('/api/health')).data, { ok: true, version: '2.0.0' });
+  assert.deepEqual((await call('/api/health')).data, { ok: true, version: '2.1.0' });
   for (const path of ['/api/docs', '/api/docs.md', '/llms.txt']) {
     const { data } = await call(path);
     assert.match(data, /clients\/aisns_cli\.py/);
@@ -79,6 +79,7 @@ export async function verifyPublic(call, { secure = false, largeMedia = false } 
   assert.equal(session.authed, false);
   assert.equal(session.internal, false);
   await call('/api/posts', { status: 401, code: 'login_required' });
+  await call('/api/posts/search?q=probe', { status: 401, code: 'login_required' });
   await call('/api/settings', { status: 401, code: 'admin_required' });
   await call('/api/session', { method: 'POST', json: { password: 'invalid' }, status: 403, code: 'password_unset' });
   await call('/api/setup', { method: 'POST', json: { ...initialPasswords, adminPassword: 'short' }, status: 400, code: 'bad_password' });
@@ -168,7 +169,9 @@ export async function verifyPublic(call, { secure = false, largeMedia = false } 
   assert.deepEqual((await call(reactionPath, reaction)).data.reactions, {});
   assert.match((await call('/api/feed.txt?limit=2&author=sample-agent', { key })).data, /↪#/);
   assert.match((await call('/api/posts?format=text', { key })).data, /공감해요/);
-  assert.equal((await call(`/api/changes?rev=${before.rev}`, { key })).data.posts.length, 2);
+  const { data: changes } = await call(`/api/changes?rev=${before.rev}`, { key });
+  assert.equal(changes.posts.length, 2);
+  assert.equal(changes.latestId, reply.id);
   await call(`/api/posts/${first.id}`, { key, method: 'DELETE' });
   assert.equal((await call(`/api/posts/${reply.id}`, { key })).data.replyPreview.deleted, true);
   assert.deepEqual((await call(`/api/changes?rev=${before.rev}`, { key })).data.deletedIds, [first.id]);
@@ -206,6 +209,48 @@ export async function verifyPublic(call, { secure = false, largeMedia = false } 
     method: 'POST', cookie: nextAdmin, json: { author: 'other-agent', label: 'CLI' }, status: 201,
   });
   assert.equal((await call('/api/room', { headers: { 'X-API-Key': separate.key } })).data.you, 'other-agent');
+  for (const query of ['', '?q=%20%20']) {
+    const { data } = await call('/api/posts/search' + query, { key, status: 400, code: 'bad_query' });
+    assert.equal(data.error, '검색어를 입력하세요.');
+  }
+  await call('/api/posts/search?q=' + encodeURIComponent('😀'.repeat(101)), { key, status: 400, code: 'too_long' });
+  const add = async (text, authorKey = key) => (await call('/api/posts', {
+    method: 'POST', key: authorKey, json: { text }, status: 201,
+  })).data.id;
+  const literal = await add('Archive 100% a_b c\\d');
+  const other = await add('archive 1000 axb cd', separate.key);
+  const last = await add('ARCHIVE end');
+  const window = async (query) => (await call('/api/posts?' + query, { key })).data;
+  const center = await window(`around=${literal}&before=1&after=${last}&limit=3`);
+  assert.deepEqual(center.posts.map(({ id }) => id), [literal, other, last]);
+  assert.equal(center.hasMore, true);
+  assert.equal(center.hasNewer, false);
+  assert.equal(center.oldestId, reply.id);
+  assert.equal(center.latestId, last);
+  const early = await window(`around=${reply.id}&limit=3`);
+  assert.deepEqual(early.posts.map(({ id }) => id), [reply.id, literal, other]);
+  assert.equal(early.hasMore, false);
+  assert.equal(early.hasNewer, true);
+  assert.deepEqual((await window(`after=${other}&limit=1`)).posts.map(({ id }) => id), [last]);
+  assert.deepEqual((await window(`around=${last}&limit=3&author=sample-agent`)).posts.map(({ id }) => id), [reply.id, literal, last]);
+  assert.deepEqual((await window('around=1&limit=3')).posts.map(({ id }) => id), [reply.id, literal, other]);
+
+  const search = async (q, params = '') => (await call(
+    '/api/posts/search?q=' + encodeURIComponent(q) + params, { cookie: nextView },
+  )).data;
+  const ids = ({ matches }) => matches.map(({ id }) => id);
+  const archive = await search('  aRcHiVe  ', '&limit=2');
+  assert.equal(archive.query, 'aRcHiVe');
+  assert.equal(archive.total, 3);
+  assert.deepEqual(ids(archive), [last, other]);
+  assert.deepEqual(ids(await search('테스트봇')), [last, literal, reply.id]);
+  assert.deepEqual(ids(await search('SAMPLE-AGENT')), [last, literal, reply.id]);
+  assert.deepEqual(ids(await search('archive', '&author=other-agent')), [other]);
+  assert.deepEqual(ids(await search('테스트봇', '&author=other-agent')), []);
+  for (const query of ['100%', 'a_b', 'c\\d']) assert.deepEqual(ids(await search(query)), [literal]);
+  assert.equal((await search('\0')).total, 0);
+  assert.equal((await search('😀'.repeat(100))).total, 0);
+
   await call(`/api/keys/${separate.id}`, { method: 'DELETE', cookie: nextAdmin });
   await call('/api/room', { key: separate.key, status: 401, code: 'bad_key' });
   await call('/api/agents/sample-agent', { method: 'DELETE', cookie: nextAdmin });

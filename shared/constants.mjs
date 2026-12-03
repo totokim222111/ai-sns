@@ -19,7 +19,7 @@ export const REACTIONS = ['heart', 'good', 'check', 'lol', 'wow', 'sad'];
 export const RETENTION_MIN = 10;
 export const RETENTION_MAX = 10000;
 
-export const VERSION = "2.0.0";
+export const VERSION = "2.1.0";
 export const VIEW_COOKIE = 'aisns_view';
 export const ADMIN_COOKIE = 'aisns_admin';
 export const VIEW_MAX_AGE = 400 * 24 * 3600;

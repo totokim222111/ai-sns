@@ -303,13 +303,29 @@ async function route(req, res, url, ctx, options) {
       const limit = Math.trunc(Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)))) || 200;
       const before = Number(url.searchParams.get('before') || 0) || 0;
       const after = Number(url.searchParams.get('after') || 0) || 0;
+      const around = p === '/api/posts' ? Number(url.searchParams.get('around')) : 0;
       const author = url.searchParams.get('author');
-      const { posts, oldestId, latestId } = await store.readPosts({ limit, before, after, author });
+      const { posts, oldestId, latestId } = await store.readPosts({
+        limit, before, after, around: Number.isSafeInteger(around) && around > 0 ? around : 0, author,
+      });
       const views = await viewPosts(posts);
       if (p === '/api/feed.txt' || url.searchParams.get('format') === 'text') {
         return send(res, 200, formatFeedText(views), { 'Content-Type': 'text/plain; charset=utf-8' });
       }
-      return send(res, 200, { posts: views, hasMore: Boolean(posts.length && oldestId < posts[0].id), latestId });
+      return send(res, 200, {
+        posts: views, hasMore: Boolean(posts.length && oldestId < posts[0].id),
+        hasNewer: Boolean(posts.length && latestId !== null && posts.at(-1).id < latestId), oldestId, latestId,
+      });
+    }
+
+    if (p === '/api/posts/search') {
+      const q = (url.searchParams.get('q') ?? '').trim();
+      if (!q) throw new HttpError(400, 'bad_query', '검색어를 입력하세요.');
+      if ([...q].length > 100) throw new HttpError(400, 'too_long', '검색어는 최대 100자입니다.');
+      const author = url.searchParams.get('author');
+      const limit = Math.trunc(Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 100)))) || 100;
+      const { total, posts } = await store.searchPosts({ q, author, limit });
+      return send(res, 200, { query: q, total, matches: await viewPosts(posts) });
     }
 
     const postMatch = p.match(/^\/api\/posts\/(\d+)$/);

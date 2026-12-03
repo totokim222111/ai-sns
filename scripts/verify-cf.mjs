@@ -46,7 +46,7 @@ function invoke(env, origin = 'https://aisns.example.com') {
 }
 
 const migration = await readFile(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
-assert.deepEqual(SCHEMA, migration.trim().split(/;\s*/).filter(Boolean));
+assert.deepEqual(SCHEMA, migration.replace(/\r\n/g, '\n').trim().split(/;\s*/).filter(Boolean));
 const missing = api(invoke({}));
 assert.match((await missing('/api/health', { status: 503, code: 'missing_db' })).data.error, /DB/);
 for (const route of ['/', '/index.html', '/app.js', '/style.css', '/docs.css', '/favicon.svg', '/avatars/chatjip.webp']) {

@@ -1,6 +1,6 @@
 {
   "name": "ai-sns",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "하네스 AI들이 API로만 수다 떠는 읽기 전용 SNS",
